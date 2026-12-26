@@ -1524,9 +1524,173 @@ def verify_edgeworth_asymptotics_theorem_5():
     }
 
 
+def verify_discrete_arcsine_polya_urn():
+    """§1 Setup: Discrete arcsine law P(A_n = a) = C(2a,a)C(2n-2a,n-a)/4^n
+    and Pólya(1/2, 1/2) adjacent-pair transition P(A_n = a+1 | A_{n-1} = a) = (a + 1/2)/n
+    for A_n = sum_{k=1}^n 1_{S_{2k-1} > 0} in uniform permutations of S_{2n}.
+
+    Verified by two independent exact routes (0 floats):
+    1) Direct brute-force enumeration of S_{2n} for n = 1..4 (up to 8! = 40,320),
+       including the (13/45, 32/45) non-Markovian split at n = 3 and negative control
+       confirming old Uniform{0..n} / Pólya(1,1) formulas fail 11 times already on n <= 3;
+    2) Exact integer Lehmer-rank insertion DP over all permutations of S_{2n} for n = 1..10
+       (counting all 20! = 2,432,902,008,176,640,000 permutations of S_{20} to the last digit),
+       cross-checked byte-for-byte against brute force on n = 1..4.
+    """
+    import itertools
+    from collections import Counter
+
+    def arcsine_prob(n: int, a: int) -> Fraction:
+        return Fraction(comb(2 * a, a) * comb(2 * (n - a), n - a), 4 ** n)
+
+    brute_pairs: dict[int, Counter] = {}
+    old_claim_mismatches_n_le_3 = 0
+    n3_split = {}
+    for n in range(1, 5):
+        pair_cnt: Counter = Counter()
+        cnt: Counter = Counter()
+        hist3: Counter = Counter()
+        tot = 0
+        for p in itertools.permutations(range(2 * n)):
+            s = 0
+            signs = []
+            for i in range(1, 2 * n):
+                s += 1 if p[i] > p[i - 1] else -1
+                if i % 2 == 1:
+                    signs.append(s > 0)
+            a_cur = sum(signs)
+            a_prev = sum(signs[:-1])
+            cnt[a_cur] += 1
+            pair_cnt[(a_prev, a_cur)] += 1
+            tot += 1
+            if n == 3:
+                hist3[tuple(signs)] += 1
+        assert tot == math.factorial(2 * n)
+        brute_pairs[n] = pair_cnt
+        for a in range(n + 1):
+            got_law = Fraction(cnt[a], tot)
+            assert got_law == arcsine_prob(n, a), f"Arcsine mismatch at n={n}, a={a}"
+            if n <= 3 and got_law != Fraction(1, n + 1):
+                old_claim_mismatches_n_le_3 += 1
+        if n >= 2:
+            for ap in range(n):
+                denom = pair_cnt[(ap, ap)] + pair_cnt[(ap, ap + 1)]
+                got_step = Fraction(pair_cnt[(ap, ap + 1)], denom)
+                assert got_step == Fraction(2 * ap + 1, 2 * n), f"Urn step mismatch at n={n}, a={ap}"
+                if n <= 3 and got_step != Fraction(ap + 1, n + 1):
+                    old_claim_mismatches_n_le_3 += 1
+        if n == 3:
+            up_pm = sum(c for k, c in hist3.items() if k[:2] == (True, False) and k[2])
+            all_pm = sum(c for k, c in hist3.items() if k[:2] == (True, False))
+            up_mp = sum(c for k, c in hist3.items() if k[:2] == (False, True) and k[2])
+            all_mp = sum(c for k, c in hist3.items() if k[:2] == (False, True))
+            p_pm = Fraction(up_pm, all_pm)
+            p_mp = Fraction(up_mp, all_mp)
+            assert (p_pm, p_mp) == (Fraction(13, 45), Fraction(32, 45))
+            assert Fraction(1, 2) * (p_pm + p_mp) == Fraction(2 * 1 + 1, 2 * 3) == Fraction(1, 2)
+            n3_split = {"P(+|+-)": str(p_pm), "P(+|-+)": str(p_mp)}
+    assert old_claim_mismatches_n_le_3 == 11
+
+    N_MAX = 10
+    state: dict[tuple[int, int], list[int]] = {(0, 0): [1]}
+    for n in range(1, N_MAX + 1):
+        odd_state: dict[tuple[int, int, int], list[int]] = {}
+        for (s, a_prev), r_counts in state.items():
+            m_len = len(r_counts)
+            total_r = sum(r_counts)
+            up_counts = [0] * (m_len + 1)
+            dn_counts = [0] * (m_len + 1)
+            pref = 0
+            for r_new in range(m_len + 1):
+                up_counts[r_new] = pref
+                dn_counts[r_new] = total_r - pref
+                if r_new < m_len:
+                    pref += r_counts[r_new]
+            s_up = s + 1
+            a_up = a_prev + (1 if s_up > 0 else 0)
+            lst_up = odd_state.get((s_up, a_prev, a_up))
+            if lst_up is None:
+                odd_state[(s_up, a_prev, a_up)] = up_counts
+            else:
+                for idx in range(m_len + 1):
+                    lst_up[idx] += up_counts[idx]
+
+            s_dn = s - 1
+            a_dn = a_prev + (1 if s_dn > 0 else 0)
+            lst_dn = odd_state.get((s_dn, a_prev, a_dn))
+            if lst_dn is None:
+                odd_state[(s_dn, a_prev, a_dn)] = dn_counts
+            else:
+                for idx in range(m_len + 1):
+                    lst_dn[idx] += dn_counts[idx]
+
+        pair_dp: Counter = Counter()
+        cnt_dp: Counter = Counter()
+        tot_dp = 0
+        for (s_odd, a_prev, a_cur), r_counts in odd_state.items():
+            assert s_odd % 2 != 0
+            c_sum = sum(r_counts)
+            pair_dp[(a_prev, a_cur)] += c_sum
+            cnt_dp[a_cur] += c_sum
+            tot_dp += c_sum
+        assert tot_dp == math.factorial(2 * n)
+        if n <= 4:
+            assert pair_dp == brute_pairs[n], f"DP vs brute mismatch at n={n}"
+        for a in range(n + 1):
+            assert Fraction(cnt_dp[a], tot_dp) == arcsine_prob(n, a)
+        if n >= 2:
+            for ap in range(n):
+                denom = pair_dp[(ap, ap)] + pair_cnt_denom_check(pair_dp, ap)
+                assert Fraction(pair_dp[(ap, ap + 1)], denom) == Fraction(2 * ap + 1, 2 * n)
+
+        if n < N_MAX:
+            next_state: dict[tuple[int, int], list[int]] = {}
+            collapsed: dict[tuple[int, int], list[int]] = {}
+            for (s_odd, _a_prev, a_cur), r_counts in odd_state.items():
+                lst = collapsed.get((s_odd, a_cur))
+                if lst is None:
+                    collapsed[(s_odd, a_cur)] = list(r_counts)
+                else:
+                    for idx in range(len(r_counts)):
+                        lst[idx] += r_counts[idx]
+            for (s_odd, a_cur), r_counts in collapsed.items():
+                m_len = len(r_counts)
+                total_r = sum(r_counts)
+                up_counts = [0] * (m_len + 1)
+                dn_counts = [0] * (m_len + 1)
+                pref = 0
+                for r_new in range(m_len + 1):
+                    up_counts[r_new] = pref
+                    dn_counts[r_new] = total_r - pref
+                    if r_new < m_len:
+                        pref += r_counts[r_new]
+                for s_ev, arr in ((s_odd + 1, up_counts), (s_odd - 1, dn_counts)):
+                    lst_ev = next_state.get((s_ev, a_cur))
+                    if lst_ev is None:
+                        next_state[(s_ev, a_cur)] = arr
+                    else:
+                        for idx in range(m_len + 1):
+                            lst_ev[idx] += arr[idx]
+            state = next_state
+
+    return {
+        "brute_force_S_2n_verified": "n=1..4 (up to 8! = 40320)",
+        "lehmer_insertion_dp_S_2n_verified": f"n=1..{N_MAX} (up to 20! = {math.factorial(20)})",
+        "discrete_arcsine_law": "P(A_n = a) = C(2a,a)*C(2n-2a,n-a)/4^n EXACT",
+        "polya_half_half_step": "P(A_n = a+1 | A_{n-1} = a) = (a + 1/2)/n EXACT",
+        "old_polya_1_1_negative_control_mismatches_n_le_3": old_claim_mismatches_n_le_3,
+        "n3_non_markovian_split": n3_split,
+    }
+
+
+def pair_cnt_denom_check(pair_dp, ap: int) -> int:
+    return pair_dp[(ap, ap + 1)]
+
+
 if __name__ == "__main__":
     import json
     results = {
+        "setup_discrete_arcsine_polya_urn": verify_discrete_arcsine_polya_urn(),
         "theorem_1_macmahon": verify_macmahon_theorem_1(),
         "theorem_2_alternating_operator": verify_alternating_operator_theorem_2(),
         "theorem_3_legendre_horizon": verify_legendre_horizon_theorem_3(),
